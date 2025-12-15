@@ -1,0 +1,324 @@
+# CD Pipeline - Deploy to Kubernetes
+# Demonstrates: Multi-environment deployments, canary releases, rollbacks
+
+name: CD Pipeline
+
+on:
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      image_tag:
+        description: 'Image tag to deploy'
+        required: true
+        type: string
+      deploy_strategy:
+        description: 'Deployment strategy'
+        required: true
+        type: choice
+        default: 'rolling'
+        options:
+          - rolling
+          - canary
+          - blue-green
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  HELM_VERSION: '3.13.0'
+
+jobs:
+  # Prepare deployment
+  prepare:
+    name: Prepare Deployment
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    outputs:
+      environment: ${{ steps.set-env.outputs.environment }}
+      image-tag: ${{ steps.set-env.outputs.image_tag }}
+      strategy: ${{ steps.set-env.outputs.strategy }}
+    steps:
+      - name: Set deployment parameters
+        id: set-env
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            echo "environment=${{ inputs.environment }}" >> $GITHUB_OUTPUT
+            echo "image_tag=${{ inputs.image_tag }}" >> $GITHUB_OUTPUT
+            echo "strategy=${{ inputs.deploy_strategy }}" >> $GITHUB_OUTPUT
+          else
+            echo "environment=dev" >> $GITHUB_OUTPUT
+            echo "image_tag=${{ github.sha }}" >> $GITHUB_OUTPUT
+            echo "strategy=rolling" >> $GITHUB_OUTPUT
+          fi
+
+  # Deploy to Development
+  deploy-dev:
+    name: Deploy to Development
+    runs-on: ubuntu-latest
+    needs: prepare
+    if: needs.prepare.outputs.environment == 'dev'
+    environment:
+      name: development
+      url: https://dev.example.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_DEV }}
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v3
+
+      - name: Get AKS credentials
+        run: |
+          az aks get-credentials \
+            --resource-group devops-demo-dev-rg \
+            --name devops-demo-dev-aks \
+            --overwrite-existing
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install devops-api ./kubernetes/helm/app \
+            --namespace devops \
+            --create-namespace \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set image.tag=${{ needs.prepare.outputs.image-tag }} \
+            --set environment=dev \
+            --set replicaCount=2 \
+            --set resources.requests.cpu=100m \
+            --set resources.requests.memory=128Mi \
+            --wait \
+            --timeout 5m
+
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/devops-api -n devops --timeout=5m
+          kubectl get pods -n devops -l app=devops-api
+
+      - name: Run smoke tests
+        run: |
+          # Wait for service to be ready
+          sleep 30
+
+          # Get service URL
+          SERVICE_IP=$(kubectl get svc devops-api -n devops -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+          # Health check
+          curl -f http://${SERVICE_IP}:8000/health || exit 1
+          echo "Smoke tests passed!"
+
+  # Deploy to Staging
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [prepare, deploy-dev]
+    if: needs.prepare.outputs.environment == 'staging' || (needs.prepare.outputs.environment == 'dev' && success())
+    environment:
+      name: staging
+      url: https://staging.example.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_STAGING }}
+
+      - name: Get AKS credentials
+        run: |
+          az aks get-credentials \
+            --resource-group devops-demo-staging-rg \
+            --name devops-demo-staging-aks \
+            --overwrite-existing
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install devops-api ./kubernetes/helm/app \
+            --namespace devops \
+            --create-namespace \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set image.tag=${{ needs.prepare.outputs.image-tag }} \
+            --set environment=staging \
+            --set replicaCount=3 \
+            --set resources.requests.cpu=200m \
+            --set resources.requests.memory=256Mi \
+            --wait \
+            --timeout 10m
+
+      - name: Run integration tests
+        run: |
+          sleep 30
+          SERVICE_IP=$(kubectl get svc devops-api -n devops -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+          # Run comprehensive tests
+          curl -f http://${SERVICE_IP}:8000/health
+          curl -f http://${SERVICE_IP}:8000/ready
+          curl -f http://${SERVICE_IP}:8000/metrics | head -10
+
+  # Deploy to Production (with approval)
+  deploy-prod:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [prepare, deploy-staging]
+    if: needs.prepare.outputs.environment == 'prod'
+    environment:
+      name: production
+      url: https://api.example.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+
+      - name: Get AKS credentials
+        run: |
+          az aks get-credentials \
+            --resource-group devops-demo-prod-rg \
+            --name devops-demo-prod-aks \
+            --overwrite-existing
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # Canary deployment
+      - name: Deploy Canary (10%)
+        if: needs.prepare.outputs.strategy == 'canary'
+        run: |
+          helm upgrade --install devops-api-canary ./kubernetes/helm/app \
+            --namespace devops \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set image.tag=${{ needs.prepare.outputs.image-tag }} \
+            --set environment=prod \
+            --set replicaCount=1 \
+            --set nameOverride=devops-api-canary \
+            --set canary.enabled=true \
+            --set canary.weight=10 \
+            --wait \
+            --timeout 10m
+
+      - name: Monitor Canary (5 minutes)
+        if: needs.prepare.outputs.strategy == 'canary'
+        run: |
+          echo "Monitoring canary deployment for 5 minutes..."
+          for i in {1..5}; do
+            echo "Check $i/5"
+            kubectl get pods -n devops -l app=devops-api-canary
+            # Add actual health checks here
+            sleep 60
+          done
+
+      # Full deployment
+      - name: Deploy to Production
+        run: |
+          helm upgrade --install devops-api ./kubernetes/helm/app \
+            --namespace devops \
+            --create-namespace \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set image.tag=${{ needs.prepare.outputs.image-tag }} \
+            --set environment=prod \
+            --set replicaCount=5 \
+            --set resources.requests.cpu=500m \
+            --set resources.requests.memory=512Mi \
+            --set resources.limits.cpu=1000m \
+            --set resources.limits.memory=1Gi \
+            --set autoscaling.enabled=true \
+            --set autoscaling.minReplicas=5 \
+            --set autoscaling.maxReplicas=20 \
+            --wait \
+            --timeout 15m
+
+      - name: Cleanup Canary
+        if: needs.prepare.outputs.strategy == 'canary'
+        run: |
+          helm uninstall devops-api-canary --namespace devops || true
+
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/devops-api -n devops --timeout=10m
+
+          # Production health checks
+          SERVICE_IP=$(kubectl get svc devops-api -n devops -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          curl -f http://${SERVICE_IP}:8000/health
+
+      - name: Create deployment record
+        run: |
+          echo "Deployment completed at $(date)"
+          echo "Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.image-tag }}"
+          echo "Strategy: ${{ needs.prepare.outputs.strategy }}"
+
+  # Rollback job (manual trigger)
+  rollback:
+    name: Rollback Deployment
+    runs-on: ubuntu-latest
+    if: failure() && needs.deploy-prod.result == 'failure'
+    needs: deploy-prod
+    environment:
+      name: production
+    steps:
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+
+      - name: Get AKS credentials
+        run: |
+          az aks get-credentials \
+            --resource-group devops-demo-prod-rg \
+            --name devops-demo-prod-aks \
+            --overwrite-existing
+
+      - name: Rollback Helm release
+        run: |
+          helm rollback devops-api --namespace devops --wait
+
+      - name: Verify rollback
+        run: |
+          kubectl rollout status deployment/devops-api -n devops --timeout=5m
+
+      - name: Notify team
+        uses: slackapi/slack-github-action@v1.24.0
+        with:
+          payload: |
+            {
+              "text": "Production deployment failed and was rolled back!",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Production Rollback Triggered*\nDeployment of `${{ needs.prepare.outputs.image-tag }}` failed and was automatically rolled back."
+                  }
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

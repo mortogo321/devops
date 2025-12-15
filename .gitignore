@@ -1,0 +1,169 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# mypy
+.mypy_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# =========================
+# Terraform
+# =========================
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# tfvars with sensitive data
+*.auto.tfvars
+secrets.tfvars
+
+# =========================
+# Kubernetes / Helm
+# =========================
+*.kubeconfig
+kubeconfig
+.kube/
+charts/*.tgz
+helm/app/charts/
+
+# =========================
+# IDE & Editors
+# =========================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+*.sublime-workspace
+*.sublime-project
+
+# =========================
+# OS Files
+# =========================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# =========================
+# Secrets & Credentials
+# =========================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+credentials.json
+service-account.json
+*-credentials.json
+secrets/
+.secrets/
+
+# Azure
+.azure/
+azure.json
+
+# AWS
+.aws/
+aws-credentials
+
+# GCP
+gcloud/
+application_default_credentials.json
+
+# =========================
+# Logs & Reports
+# =========================
+*.log
+logs/
+*.report
+*.json.report
+optimization_report.json
+bandit-report.json
+test-results.xml
+coverage.xml
+
+# =========================
+# Build & Artifacts
+# =========================
+*.tar
+*.tar.gz
+*.zip
+*.jar
+*.war
+*.nar
+*.ear
+*.sar
+*.rar
+
+# Docker
+docker-compose.override.yml
+
+# =========================
+# Temporary Files
+# =========================
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# =========================
+# CI/CD
+# =========================
+.github/workflows/*.local.yml

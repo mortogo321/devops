@@ -1,0 +1,159 @@
+# ConfigMap and Secrets for DevOps API
+# Demonstrates: Configuration management, secrets handling
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: devops-api-config
+  namespace: devops
+  labels:
+    app: devops-api
+data:
+  # Application settings
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+
+  # Server settings
+  WORKERS: "4"
+  TIMEOUT: "60"
+  KEEPALIVE: "5"
+
+  # Feature flags
+  ENABLE_METRICS: "true"
+  ENABLE_TRACING: "true"
+  ENABLE_CORS: "true"
+
+  # External services
+  METRICS_ENDPOINT: "http://prometheus:9090"
+  TRACING_ENDPOINT: "http://jaeger:14268/api/traces"
+
+  # Rate limiting
+  RATE_LIMIT_REQUESTS: "100"
+  RATE_LIMIT_PERIOD: "60"
+
+---
+# External Secret (requires External Secrets Operator)
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: devops-api-secrets
+  namespace: devops
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: azure-keyvault
+    kind: ClusterSecretStore
+  target:
+    name: devops-api-secrets
+    creationPolicy: Owner
+  data:
+    - secretKey: database-url
+      remoteRef:
+        key: devops-api-database-url
+    - secretKey: redis-url
+      remoteRef:
+        key: devops-api-redis-url
+    - secretKey: api-key
+      remoteRef:
+        key: devops-api-key
+
+---
+# ServiceAccount
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devops-api
+  namespace: devops
+  labels:
+    app: devops-api
+  annotations:
+    azure.workload.identity/client-id: "${WORKLOAD_IDENTITY_CLIENT_ID}"
+
+---
+# RBAC - Role for the service
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: devops-api-role
+  namespace: devops
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+    resourceNames: ["devops-api-secrets"]
+
+---
+# RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: devops-api-rolebinding
+  namespace: devops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: devops-api-role
+subjects:
+  - kind: ServiceAccount
+    name: devops-api
+    namespace: devops
+
+---
+# Priority Class for production workloads
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority
+value: 1000000
+globalDefault: false
+description: "High priority class for production workloads"
+
+---
+# Resource Quota for namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: devops-quota
+  namespace: devops
+spec:
+  hard:
+    requests.cpu: "20"
+    requests.memory: 40Gi
+    limits.cpu: "40"
+    limits.memory: 80Gi
+    pods: "100"
+    services: "20"
+    secrets: "50"
+    configmaps: "50"
+    persistentvolumeclaims: "20"
+
+---
+# Limit Range for default resource limits
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: devops-limitrange
+  namespace: devops
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 500m
+        memory: 512Mi
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+      max:
+        cpu: 2
+        memory: 4Gi
+      min:
+        cpu: 50m
+        memory: 64Mi
+    - type: PersistentVolumeClaim
+      max:
+        storage: 100Gi
+      min:
+        storage: 1Gi
